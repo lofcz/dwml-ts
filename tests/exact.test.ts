@@ -55,6 +55,38 @@ it('asks for the theme colors of a slide', () => {
   expect(ommlToLatex(colored, { exact: true })).toBe('x');
 });
 
+describe('fences with a name of their own', () => {
+  const matrix = (justification: string, rows: string[][]) =>
+    `<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="${rows[0]!.length}"/><m:mcJc m:val="${justification}"/></m:mcPr></m:mc></m:mcs></m:mPr>${rows
+      .map((row) => `<m:mr>${row.map((cell) => `<m:e>${run(cell)}</m:e>`).join('')}</m:mr>`)
+      .join('')}</m:m>`;
+  const fenced = (left: string, right: string, content: string) =>
+    `<m:d><m:dPr><m:begChr m:val="${left}"/><m:endChr m:val="${right}"/></m:dPr><m:e>${content}</m:e></m:d>`;
+  const square = matrix('center', [['a', 'b'], ['c', 'd']]);
+  const stack = `<m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num>${run('n')}</m:num><m:den>${run('k')}</m:den></m:f>`;
+
+  it.each([
+    ['cases with one column', fenced('{', '', matrix('left', [['a'], ['b']])), '\\begin{cases}a\\\\b\\end{cases}'],
+    ['cases with conditions', fenced('{', '', matrix('left', [['a', 'b'], ['c', 'd']])), '\\begin{cases}a&b\\\\c&d\\end{cases}'],
+    ['round', fenced('(', ')', square), '\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}'],
+    ['square', fenced('[', ']', square), '\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}'],
+    ['bars', fenced('|', '|', square), '\\begin{vmatrix}a&b\\\\c&d\\end{vmatrix}'],
+    ['double bars', fenced('‖', '‖', square), '\\begin{Vmatrix}a&b\\\\c&d\\end{Vmatrix}'],
+    ['a binomial', fenced('(', ')', stack), '\\binom{n}{k}'],
+  ])('%s', (_name, omml, latex) => {
+    expect(exact(omml)).toBe(latex);
+  });
+
+  it('only when the matrix fills the fence', () => {
+    expect(exact(fenced('(', ')', square + run('x')))).toBe('\\left(\\begin{matrix}a&b\\\\c&d\\end{matrix}x\\right)');
+    expect(exact(fenced('{', '', matrix('left', [['a', 'b', 'c']])))).toBe('\\left\\{\\begin{array}{lll}a&b&c\\end{array}\\right.');
+  });
+
+  it('not without `exact`', () => {
+    expect(plain(fenced('(', ')', square))).toContain('\\left(');
+  });
+});
+
 describe('structures', () => {
   const accent = (mark: string) => `<m:acc><m:accPr><m:chr m:val="${mark}"/></m:accPr><m:e>${run('x')}</m:e></m:acc>`;
   const group = (chr: string, pos: string, justification: string) =>

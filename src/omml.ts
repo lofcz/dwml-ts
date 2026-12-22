@@ -468,6 +468,10 @@ class Converter {
     const fence = (value: string) => value.replace('∣', '|').replace('\\parallel ', '\\Vert ');
     const sep = sepVal ? escapeLatex(sepVal) : '';
     const text = bases.join(sep);
+    if (this.options.exact && bases.length === 1) {
+      const named = namedFence(sVal ? fence(sVal) : '', eVal ? fence(eVal) : '', text, onlyChild(elm));
+      if (named) return (pr?.text ?? '') + named;
+    }
     return (
       (pr?.text ?? '') +
       pyFormat(D, [], {
@@ -788,6 +792,44 @@ function fillColor(fill: TNode, schemeColor?: (name: string) => string | undefin
     if (kind === 'schemeClr' && value) return schemeColor?.(value);
   }
   return undefined;
+}
+
+/** The one construct that fills the only base of a delimiter, or null. */
+function onlyChild(delimiter: TNode): string | null {
+  const base = delimiter.children.find((node) => isElement(node) && localName(node.tagName) === 'e');
+  if (!base || !isElement(base)) return null;
+  const inside = base.children.filter((node) => isElement(node) && !localName(node.tagName).endsWith('Pr'));
+  const only = inside.length === 1 ? inside[0]! : null;
+  return only && isElement(only) ? localName(only.tagName) : null;
+}
+
+const NAMED_MATRIX: Record<string, string> = {
+  '()': 'pmatrix',
+  '[]': 'bmatrix',
+  '{}': 'Bmatrix',
+  '||': 'vmatrix',
+  '\\Vert \\Vert ': 'Vmatrix',
+};
+const MATRIX = /^\\begin\{matrix\}([\s\S]*)\\end\{matrix\}$/;
+/** The second column of `cases` is left-aligned like the first. */
+const CASES = /^\\begin\{array\}\{ll?\}([\s\S]*)\\end\{array\}$/;
+const STACK = '\\genfrac{}{}{0pt}{}';
+
+/**
+ * LaTeX's own name for a delimiter around one matrix or one fraction without a bar: `pmatrix`,
+ * `cases`, `\binom`. `only` is the element that fills the delimiter.
+ */
+function namedFence(left: string, right: string, text: string, only: string | null): string | null {
+  if (only === 'm') {
+    const matrix = MATRIX.exec(text);
+    const name = matrix && NAMED_MATRIX[left + right];
+    if (name) return `\\begin{${name}}${matrix[1]}\\end{${name}}`;
+    const cases = left === '{' && right === '' ? CASES.exec(text) : null;
+    if (cases) return `\\begin{cases}${cases[1]}\\end{cases}`;
+  }
+  if (only === 'f' && left === '(' && right === ')' && text.startsWith(STACK))
+    return `\\binom${text.slice(STACK.length)}`;
+  return null;
 }
 
 /** A function name for `exact`: LaTeX's own command, or an operator name. */
