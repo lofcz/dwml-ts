@@ -23,6 +23,13 @@ describe('exact output', () => {
     ['a decimal comma, a list comma', run('3,14') + run('a,b'), '3{,}14a,b'],
     ['spaces by width', run('a\u2009b\u2003c d'), 'a\\,b\\quad c\\ d'],
     ['a color', run('x', '<w:rPr><w:color w:val="C00000"/></w:rPr>'), '\\textcolor{#C00000}{x}'],
+    ['bold Greek', run('α', style('bi')) + run('Δ', style('b')), '\\boldsymbol{\\alpha}\\boldsymbol{\\Delta}'],
+    [
+      'text of a slide',
+      run('t', '<m:rPr><m:nor/></m:rPr><a:rPr b="1"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:rPr>'),
+      '\\textcolor{#C00000}{\\textbf{t}}',
+    ],
+    ['arrows and signs with a command', run('A⇌B⟹∠C'), 'A\\rightleftharpoons B\\Longrightarrow \\angle C'],
     ['a struck relation', run('⊥\u0338'), '\\not\\perp'],
     ['a script on a word', `<m:sSup><m:e>${run('cm', normal)}</m:e><m:sup>${run('3')}</m:sup></m:sSup>`, '\\text{cm}^{3}'],
     ['a script on a number', `<m:sSup><m:e>${run('12')}</m:e><m:sup>${run('2')}</m:sup></m:sSup>`, '{12}^{2}'],
@@ -38,6 +45,14 @@ describe('exact output', () => {
   ])('%s', (_name, omml, latex) => {
     expect(exact(omml)).toBe(latex);
   });
+});
+
+it('asks for the theme colors of a slide', () => {
+  const colored = wrap(run('x', '<a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr>'));
+  expect(ommlToLatex(colored, { exact: true, schemeColor: (name) => (name === 'accent1' ? '4472C4' : undefined) })).toBe(
+    '\\textcolor{#4472C4}{x}',
+  );
+  expect(ommlToLatex(colored, { exact: true })).toBe('x');
 });
 
 describe('structures', () => {

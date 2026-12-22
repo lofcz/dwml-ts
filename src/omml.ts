@@ -56,6 +56,8 @@ export interface OmmlToLatexOptions {
    * the output of Python dwml.
    */
   exact?: boolean;
+  /** The six hex digits of a theme color of a slide (`a:schemeClr`), such as `accent1`. For `exact`. */
+  schemeColor?: (name: string) => string | undefined;
 }
 
 const VAL_SUFFIX = 'val';
@@ -721,7 +723,7 @@ class Converter {
       let text = '';
       for (const child of elm.children)
         if (isElement(child) && localName(child.tagName) === 't') text += textContent(child);
-      return exactRunText(text, runLook(elm));
+      return exactRunText(text, runLook(elm, this.options.schemeColor));
     }
     const strs: string[] = [];
     const baseStrs: string[] = [];
@@ -745,13 +747,25 @@ class Converter {
   }
 }
 
-/** The look of a run: math properties (`m:rPr`) and, for color and normal text, `w:rPr`. */
-function runLook(run: TNode): RunLook {
+/**
+ * The look of a run: math properties (`m:rPr`) and, for color and normal text, the properties of
+ * Word (`w:rPr`) or of a slide (`a:rPr`, which states bold and italic as attributes).
+ */
+function runLook(run: TNode, schemeColor?: (name: string) => string | undefined): RunLook {
   const values: Record<string, string> = {};
   for (const properties of run.children)
-    if (isElement(properties) && localName(properties.tagName) === 'rPr')
-      for (const property of properties.children)
-        if (isElement(property)) values[localName(property.tagName)] = getAttr(property, VAL_SUFFIX) ?? '1';
+    if (isElement(properties) && localName(properties.tagName) === 'rPr') {
+      for (const name of ['b', 'i']) {
+        const own = getAttr(properties, name);
+        if (own !== undefined) values[name] = own;
+      }
+      for (const property of properties.children) {
+        if (!isElement(property)) continue;
+        const name = localName(property.tagName);
+        if (name === 'solidFill') values['color'] = fillColor(property, schemeColor) ?? '';
+        else values[name] = getAttr(property, VAL_SUFFIX) ?? '1';
+      }
+    }
   const color = values['color'];
   return {
     text: isOn(values['nor']),
@@ -761,6 +775,19 @@ function runLook(run: TNode): RunLook {
     italic: isOn(values['i']),
     ...(color && /^[0-9a-f]{6}$/i.test(color) ? { color } : {}),
   };
+}
+
+/** `a:solidFill`: a color of its own, the system color last used, or a theme color. */
+function fillColor(fill: TNode, schemeColor?: (name: string) => string | undefined): string | undefined {
+  for (const color of fill.children) {
+    if (!isElement(color)) continue;
+    const kind = localName(color.tagName);
+    const value = getAttr(color, VAL_SUFFIX);
+    if (kind === 'srgbClr') return value;
+    if (kind === 'sysClr') return getAttr(color, 'lastClr');
+    if (kind === 'schemeClr' && value) return schemeColor?.(value);
+  }
+  return undefined;
 }
 
 /** A function name for `exact`: LaTeX's own command, or an operator name. */

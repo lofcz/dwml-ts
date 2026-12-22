@@ -87,6 +87,12 @@ const GREEK_CAPITALS: Record<string, string> = {
   Γ: '\\Gamma ', Δ: '\\Delta ', Θ: '\\Theta ', Λ: '\\Lambda ', Ξ: '\\Xi ', Π: '\\Pi ',
   Σ: '\\Sigma ', Υ: '\\Upsilon ', Φ: '\\Phi ', Ψ: '\\Psi ', Ω: '\\Omega ',
 };
+/** Symbols the shared table leaves as their character; LaTeX has a command for each. */
+const SYMBOLS: Record<string, string> = {
+  '⟹': '\\Longrightarrow ', '⟸': '\\Longleftarrow ', '⟺': '\\Longleftrightarrow ', '⟶': '\\longrightarrow ',
+  '⇌': '\\rightleftharpoons ', '⇄': '\\rightleftarrows ', '∠': '\\angle ', '△': '\\triangle ', '⊄': '\\not\\subset ',
+  '∮': '\\oint ', '§': '\\S ',
+};
 /** Spaces by width; Word types them into runs. Marks without a drawing write nothing. */
 const SPACES: Record<string, string> = {
   ' ': '\\ ', '\u00a0': '\\ ', '\u2002': '\\enspace ', '\u2003': '\\quad ', '\u2004': '\\;',
@@ -167,10 +173,15 @@ export function exactRunText(source: string, look: RunLook): string {
       } else out += char;
       return;
     }
+    // The bold alphabet has no Greek; LaTeX emboldens the symbol.
+    if (/^\p{Script=Greek}$/u.test(char) && /^\\(?:mathbf|boldsymbol)$/.test(command)) {
+      out += `\\boldsymbol{${(GREEK_CAPITALS[char] ?? T[char] ?? char).trim()}}`;
+      return;
+    }
     // A comma between digits is a decimal separator, not a list.
     if (char === ',' && /\d/.test(chars[index - 1] ?? '') && /\d/.test(chars[index + 1] ?? '')) out += '{,}';
     else if (char === '-' || char === '−') out += '-';
-    else out += SPACES[char] ?? MATH_ESCAPES[char] ?? GREEK_CAPITALS[char] ?? T[char] ?? char;
+    else out += SPACES[char] ?? MATH_ESCAPES[char] ?? SYMBOLS[char] ?? GREEK_CAPITALS[char] ?? T[char] ?? char;
   });
   flush();
   return colored(out);
