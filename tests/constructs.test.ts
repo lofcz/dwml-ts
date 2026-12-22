@@ -222,7 +222,7 @@ describe('OMML construct coverage', () => {
       `<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:mcJc m:val="left"/><m:count m:val="2"/></m:mcPr></m:mc></m:mcs></m:mPr>` +
         `<m:mr><m:e>${r('1')}</m:e><m:e>${r('2')}</m:e></m:mr><m:mr><m:e>${r('3')}</m:e><m:e>${r('4')}</m:e></m:mr></m:m>`,
     );
-    expect(ommlToLatex(xml)).toBe('\\begin{array}{l}1&2\\\\3&4\\end{array}');
+    expect(ommlToLatex(xml)).toBe('\\begin{array}{ll}1&2\\\\3&4\\end{array}');
   });
 
   it('m:m matrix without justification stays centered', () => {

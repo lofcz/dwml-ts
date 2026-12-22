@@ -84,7 +84,7 @@ function collectOMathNodes(nodes: (TNode | string)[]): TNode[] {
  * is concatenated.
  */
 export function ommlToLatex(xml: string, options: OmmlToLatexOptions = {}): string {
-  const nodes = parse(xml, { decodeEntities: true });
+  const nodes = parse(xml, { decodeEntities: true, keepWhitespace: options.exact });
   const omaths = collectOMathNodes(nodes);
   let out = '';
   for (const omath of omaths) {
@@ -98,7 +98,7 @@ export function ommlToLatex(xml: string, options: OmmlToLatexOptions = {}): stri
  * returning one bare LaTeX string per formula (in document order).
  */
 export function extractOmmlLatex(xml: string, options: OmmlToLatexOptions = {}): string[] {
-  const nodes = parse(xml, { decodeEntities: true });
+  const nodes = parse(xml, { decodeEntities: true, keepWhitespace: options.exact });
   return findAll(nodes, 'oMath').map((omath) => ommlNodeToLatex(omath, options).trim());
 }
 

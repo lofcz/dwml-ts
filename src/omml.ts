@@ -14,6 +14,7 @@
 import { decodeXML } from 'entities';
 import type { TNode } from 'txml/txml';
 import { unicodeToMathLatex } from './latex-encode';
+import { LATEX_FUNCTIONS, exactRunText, type RunLook } from './run-text';
 import {
   CHARS,
   CHR,
@@ -37,7 +38,6 @@ import {
   LIM_TO,
   LIM_UPP,
   M,
-  M_JC,
   BRK,
   BLANK,
   BACKSLASH,
@@ -49,6 +49,13 @@ import {
 export interface OmmlToLatexOptions {
   /** Called once per element local-name the converter had to degrade. */
   onUnsupported?: (localName: string) => void;
+  /**
+   * Write what the formula shows, for a formula that is edited or typeset again: normal text as
+   * `\text{…}`, letter styles and alphabets (`\mathrm`, `\mathbf`, `\mathbb`, …), colors, spaces,
+   * wide accents, and functions without parentheses of their own. Off by default, which keeps
+   * the output of Python dwml.
+   */
+  exact?: boolean;
 }
 
 const VAL_SUFFIX = 'val';
@@ -154,6 +161,9 @@ function getVal(
   return def;
 }
 
+/** `m:chr` of a group character that names none (ECMA-376 Part 1, 22.1.2.20). */
+const DEFAULT_GROUP_CHARACTER = '\u23df';
+
 type ProcessedChild = { stag: string; value: unknown; node: TNode };
 
 /**
@@ -181,6 +191,27 @@ const PR_VAL_TAGS = new Set([
   'naryLim',
   'mcJc',
   'degHide',
+  'vertJc',
+  'subHide',
+  'supHide',
+  'zeroWid',
+  'zeroAsc',
+  'zeroDesc',
+  'hideTop',
+  'hideBot',
+  'hideLeft',
+  'hideRight',
+  'strikeH',
+  'strikeV',
+  'strikeBLTR',
+  'strikeTLBR',
+  'cGpRule',
+  'cGp',
+]);
+/** On/off properties: a bare element is on. */
+const ON_OFF_TAGS = new Set([
+  'show', 'smallFrac', 'degHide', 'subHide', 'supHide', 'zeroWid', 'zeroAsc', 'zeroDesc', 'hideTop',
+  'hideBot', 'hideLeft', 'hideRight', 'strikeH', 'strikeV', 'strikeBLTR', 'strikeTLBR',
 ]);
 
 /** Property element (`accPr`, `dPr`, `barPr`, ...) — attributes + inner text. */
@@ -196,7 +227,7 @@ class Pr {
         this.attrs['brk'] = BRK;
         this.text += BRK;
       } else if (PR_VAL_TAGS.has(stag)) {
-        this.attrs[stag] = getAttr(child, VAL_SUFFIX);
+        this.attrs[stag] = getAttr(child, VAL_SUFFIX) ?? (ON_OFF_TAGS.has(stag) ? '1' : undefined);
       }
     }
     void conv;
@@ -236,7 +267,69 @@ function findDescendantAttr(node: TNode, elemLocal: string, attrLocal: string): 
   return undefined;
 }
 
-const DIRECT_TAGS = new Set(['box', 'sSub', 'sSup', 'sSubSup', 'num', 'den', 'deg', 'e', 'oMath', 'oMathPara']);
+/** One LaTeX token or group: a script after it takes all of it. */
+function isOneToken(latex: string): boolean {
+  if (/^(?:[^\\{}]|\\[A-Za-z]+ ?|\\[^A-Za-z])$/u.test(latex)) return true;
+  if (/^\\left(?![A-Za-z])/.test(latex)) return closesAtEnd(latex);
+  // One command with its arguments, or one group.
+  const command = /^\\[A-Za-z]+(?=[{[])/.exec(latex);
+  let index = command?.[0].length ?? 0;
+  if (!command && latex[0] !== '{') return false;
+  if (command?.[0] === '\\begin') return false;
+  let groups = 0;
+  while (index < latex.length) {
+    const open = latex[index];
+    if (open !== '{' && open !== '[') return false;
+    if (!command && groups) return false;
+    let depth = 0;
+    for (; index < latex.length; index++) {
+      if (latex[index] === '\\') index++;
+      else if (latex[index] === '{' || latex[index] === '[') depth++;
+      else if ((latex[index] === '}' || latex[index] === ']') && --depth === 0) break;
+    }
+    if (depth) return false;
+    index++;
+    groups++;
+  }
+  return groups > 0;
+}
+
+/** The `\left` at the start is closed by the `\right` at the end. */
+function closesAtEnd(latex: string): boolean {
+  let depth = 0;
+  for (const match of latex.matchAll(/\\(left|right)(?![A-Za-z])/g)) {
+    depth += match[1] === 'left' ? 1 : -1;
+    if (depth === 0)
+      return /^\\right(?:\\[A-Za-z]+ ?|\\.|.)$/u.test(latex.slice(match.index));
+  }
+  return false;
+}
+
+/**
+ * The base of a script. A base of several tokens is grouped, so the script belongs to all of it.
+ * A word or a number looks the same without the group, so only `exact` groups it.
+ */
+const scriptBase = (latex: string, exact?: boolean): string =>
+  isOneToken(latex) || (!exact && /^[\p{L}\d]+$/u.test(latex)) ? latex : `{${latex}}`;
+
+/** Accents over more than one letter: the wide forms that cover their base. */
+const WIDE_ACCENTS: Record<string, string> = {
+  '\u0302': '\\widehat',
+  '\u0303': '\\widetilde',
+  '\u030c': '\\widecheck',
+  '\u0304': '\\overline',
+  '\u20d7': '\\overrightarrow',
+};
+/** Accents that some writers name by their spacing form instead of the combining mark. */
+const SPACING_ACCENTS: Record<string, string> = {
+  '^': '\u0302', 'ˆ': '\u0302', '~': '\u0303', '˜': '\u0303', '´': '\u0301', 'ˊ': '\u0301',
+  '`': '\u0300', 'ˋ': '\u0300', 'ˇ': '\u030c', '˘': '\u0306', '˙': '\u0307', '¨': '\u0308',
+  '˚': '\u030a', '¯': '\u0305', 'ˉ': '\u0304', '‾': '\u0305', '→': '\u20d7', '←': '\u20d6',
+};
+/** Arrows that take text above and below. */
+const X_ARROW = /^\\x[A-Za-z]+(?=\{)/;
+
+const DIRECT_TAGS = new Set(['box', 'num', 'den', 'deg', 'e', 'oMath', 'oMathPara']);
 class Converter {
   private unsupported = new Set<string>();
 
@@ -315,6 +408,9 @@ class Converter {
       case 'borderBox': return this.doBorderBox(elm);
       case 'phant': return this.doPhant(elm);
       case 'sPre': return this.doSPre(elm);
+      case 'sSub':
+      case 'sSup':
+      case 'sSubSup': return this.doScript(elm);
       default: return null;
     }
   }
@@ -338,8 +434,14 @@ class Converter {
   private doAcc(elm: TNode): string {
     const c = this.processChildrenDict(elm);
     const pr = c['accPr'] as Pr | undefined;
-    const latexS = getVal(pr?.get('chr'), CHR_DEFAULT['ACC_VAL'], CHR) ?? '';
     const e = (c['e'] as string | undefined) ?? '';
+    const own = pr?.get('chr');
+    const chr = own === undefined ? undefined : (SPACING_ACCENTS[own] ?? own);
+    // A mark LaTeX has no command for still stands over its base.
+    if (chr && CHR[chr] === undefined) return `\\overset{${T[chr] ?? chr}}{${e}}`;
+    const latexS = getVal(chr, CHR_DEFAULT['ACC_VAL'], CHR) ?? '';
+    const wide = this.options.exact && !isOneToken(e) ? WIDE_ACCENTS[chr ?? '\u0302'] : undefined;
+    if (wide) return `${wide}{${e}}`;
     return pyFormat(latexS, [e]);
   }
 
@@ -360,16 +462,24 @@ class Converter {
     const sepVal = getVal(pr?.get('sepChr'), D_DEFAULT['sep'], T);
     // A delimiter may wrap several base arguments (m:e), joined by sepChr.
     const bases = this.processChildrenList(elm, new Set(['e'])).map((x) => String(x.value));
+    // The relation signs with the same drawing are not delimiters in LaTeX.
+    const fence = (value: string) => value.replace('∣', '|').replace('\\parallel ', '\\Vert ');
     const sep = sepVal ? escapeLatex(sepVal) : '';
     const text = bases.join(sep);
     return (
       (pr?.text ?? '') +
       pyFormat(D, [], {
-        left: !sVal ? nullChar : escapeLatex(sVal),
+        left: !sVal ? nullChar : fence(escapeLatex(sVal)),
         text,
-        right: !eVal ? nullChar : escapeLatex(eVal),
+        right: !eVal ? nullChar : fence(escapeLatex(eVal)),
       })
     );
+  }
+
+  private doScript(elm: TNode): string {
+    const c = this.processChildrenDict(elm);
+    const part = (name: string) => (c[name] as string | undefined) ?? '';
+    return scriptBase(part('e'), this.options.exact) + part('sub') + part('sup');
   }
 
   private doSub(elm: TNode): string {
@@ -397,13 +507,17 @@ class Converter {
     const c = this.processChildrenDict(elm);
     const fName = (c['fName'] as string | undefined) ?? '';
     const e = (c['e'] as string | undefined) ?? '';
-    return fName.split(FUNC_PLACE).join(e);
+    // An argument that brings its own parentheses needs no second pair.
+    const place = e.startsWith('\\left(') && closesAtEnd(e) ? /\(?\{fe\}\)?/g : /\{fe\}/g;
+    return fName.replace(place, () => e);
   }
 
   private doFName(elm: TNode): string {
     const parts: string[] = [];
     for (const { stag, value } of this.processChildrenList(elm)) {
-      if (stag === 'r') {
+      if (this.options.exact) {
+        parts.push(String(value));
+      } else if (stag === 'r') {
         const key = String(value).trim();
         if (FUNC[key] !== undefined) {
           parts.push(FUNC[key]!);
@@ -417,14 +531,28 @@ class Converter {
       }
     }
     const joined = parts.join(BLANK);
+    if (this.options.exact) return `${exactFunctionName(joined)}${FUNC_PLACE}`;
     return joined.includes(FUNC_PLACE) ? joined : joined + FUNC_PLACE;
   }
 
   private doGroupChr(elm: TNode): string {
     const c = this.processChildrenDict(elm);
     const pr = c['groupChrPr'] as Pr | undefined;
-    const latexS = getVal(pr?.get('chr'), undefined, CHR) ?? '';
     const e = (c['e'] as string | undefined) ?? '';
+    const chr = pr?.get('chr') ?? DEFAULT_GROUP_CHARACTER;
+    const latexS = CHR[chr];
+    if (latexS?.startsWith('\\x')) {
+      // The arrow is on the baseline when both sides agree; its text is then beside it.
+      const pos = pr?.get('pos') ?? 'bot';
+      if (pos === (pr?.get('vertJc') ?? 'top'))
+        return pos === 'top' ? `${X_ARROW.exec(latexS)![0]}[${e}]{}` : pyFormat(latexS, [e]);
+      const arrow = T[chr] ?? chr;
+      return pos === 'top' ? `\\overset{${arrow}}{${e}}` : `\\underset{${arrow}}{${e}}`;
+    }
+    if (latexS === undefined) {
+      this.noteUnsupported(`groupChr:${chr}`);
+      return pr?.get('pos') === 'top' ? `\\overset{${T[chr] ?? chr}}{${e}}` : `\\underset{${T[chr] ?? chr}}{${e}}`;
+    }
     return (pr?.text ?? '') + pyFormat(latexS, [e]);
   }
 
@@ -447,19 +575,19 @@ class Converter {
     const c = this.processChildrenDict(elm, new Set(['e', 'lim']));
     const e = (c['e'] as string | undefined) ?? '';
     const lim = (c['lim'] as string | undefined) ?? '';
-    const latexS = LIM_FUNC[e];
-    if (!latexS) {
-      // degrade (dwml would raise NotSupport)
-      this.noteUnsupported('limLow:' + e);
-      return e + lim;
-    }
-    return pyFormat(latexS, [], { lim });
+    const latexS = LIM_FUNC[e.replace(/^\\([A-Za-z]+) ?$/, '$1')];
+    if (latexS) return pyFormat(latexS, [], { lim });
+    if (/^\\under(?:brace|bracket|paren)\{/.test(e)) return `${e}_{${lim}}`;
+    const arrow = X_ARROW.exec(e);
+    if (arrow) return `${arrow[0]}[${lim}]${e.slice(arrow[0].length)}`;
+    return `\\underset{${lim}}{${e}}`;
   }
 
   private doLimUpp(elm: TNode): string {
     const c = this.processChildrenDict(elm, new Set(['e', 'lim']));
     const lim = (c['lim'] as string | undefined) ?? '';
     const text = (c['e'] as string | undefined) ?? '';
+    if (/^\\over(?:brace|bracket|paren)\{/.test(text)) return `${text}^{${lim}}`;
     return pyFormat(LIM_UPP, [], { lim, text });
   }
 
@@ -469,18 +597,32 @@ class Converter {
 
   private doM(elm: TNode): string {
     const rows: string[] = [];
-    let template = M;
+    let columns = '';
+    let tight = false;
     for (const { stag, value, node } of this.processChildrenList(elm)) {
       if (stag === 'mPr') {
-        // Column justification lives at mPr>mcs>mc>mcPr>mcJc (per column).
-        // All columns sharing a justification collapse to one array spec.
-        const jc = findDescendantAttr(node, 'mcJc', VAL_SUFFIX);
-        if (jc && M_JC[jc]) template = M_JC[jc]!;
+        columns = columnSpec(node);
+        const pr = value as Pr;
+        tight = pr.get('cGpRule') === '3' && (pr.get('cGp') ?? '0') === '0';
         continue;
       }
       if (stag === 'mr') rows.push(String(value));
     }
-    return pyFormat(template, [], { text: rows.join(BRK) });
+    const width = Math.max(
+      1,
+      ...elm.children.map((row) =>
+        isElement(row) && localName(row.tagName) === 'mr'
+          ? row.children.filter((cell) => isElement(cell) && localName(cell.tagName) === 'e').length
+          : 0,
+      ),
+    );
+    // LaTeX needs one letter per column. Columns without a justification are centered.
+    const spec = columns.slice(0, width).padEnd(width, 'c');
+    const text = rows.join(BRK);
+    if (/^c+$/.test(spec)) return pyFormat(M, [], { text });
+    if (this.options.exact && tight && /^(?:rl)*r?$/.test(spec) && width > 1)
+      return `\\begin{aligned}${text}\\end{aligned}`;
+    return `\\begin{array}{${spec}}${text}\\end{array}`;
   }
 
   private doMr(elm: TNode): string {
@@ -492,6 +634,8 @@ class Converter {
     let bo = '';
     let limLoc = '';
     for (const { stag, value } of this.processChildrenList(elm)) {
+      // An empty limit draws nothing.
+      if (value === '_{}' || value === '^{}') continue;
       if (stag === 'naryPr') {
         const pr = value as Pr;
         bo = getVal(pr.get('chr'), undefined, CHR_BO) ?? '';
@@ -503,14 +647,26 @@ class Converter {
     }
     // undOvr -> limits above/below the operator; subSup is the default side
     // placement already produced by the dispatched _{...}^{...} children.
-    const limits = limLoc === 'undOvr' ? '\\limits' : '';
-    return bo + limits + res.join(BLANK);
+    const limits = limLoc === 'undOvr' && /^[_^]/.test(res[0] ?? '') ? '\\limits' : '';
+    const rest = limits + res.join(BLANK);
+    // A letter right after the command would join its name.
+    return bo + (/^[A-Za-z]/.test(rest) && /^\\[A-Za-z]+$/.test(bo) ? ' ' : '') + rest;
   }
 
   private doBorderBox(elm: TNode): string {
     const c = this.processChildrenDict(elm);
     const e = (c['e'] as string | undefined) ?? '';
-    return pyFormat(BORDER_BOX, [e]);
+    const pr = c['borderBoxPr'] as Pr | undefined;
+    const on = (name: string) => isOn(pr?.get(name));
+    // The usual strikes and single edges have commands of their own.
+    const down = on('strikeTLBR');
+    const up = on('strikeBLTR');
+    const struck = down && up ? `\\xcancel{${e}}` : up ? `\\cancel{${e}}` : down ? `\\bcancel{${e}}` : e;
+    const edges = ['hideTop', 'hideBot', 'hideLeft', 'hideRight'].filter((name) => !on(name));
+    if (!edges.length) return struck;
+    if (edges.length === 1 && edges[0] === 'hideTop') return `\\overline{${struck}}`;
+    if (edges.length === 1 && edges[0] === 'hideBot') return `\\underline{${struck}}`;
+    return pyFormat(BORDER_BOX, [struck]);
   }
 
   private doPhant(elm: TNode): string {
@@ -518,9 +674,12 @@ class Converter {
     const pr = c['phantPr'] as Pr | undefined;
     const e = (c['e'] as string | undefined) ?? '';
     // Default (show omitted) renders the base visibly; show=off hides it.
+    const flat = isOn(pr?.get('zeroAsc')) && isOn(pr?.get('zeroDesc'));
     if (isOn(pr?.get('show'), true)) {
-      return e;
+      return flat ? `\\smash{${e}}` : e;
     }
+    if (flat) return `\\hphantom{${e}}`;
+    if (isOn(pr?.get('zeroWid'))) return `\\vphantom{${e}}`;
     return pyFormat(PHANT, [e]);
   }
 
@@ -558,6 +717,12 @@ class Converter {
   }
 
   private doR(elm: TNode): string {
+    if (this.options.exact) {
+      let text = '';
+      for (const child of elm.children)
+        if (isElement(child) && localName(child.tagName) === 't') text += textContent(child);
+      return exactRunText(text, runLook(elm));
+    }
     const strs: string[] = [];
     const baseStrs: string[] = [];
     for (const child of elm.children) {
@@ -578,6 +743,51 @@ class Converter {
     }
     return procStr;
   }
+}
+
+/** The look of a run: math properties (`m:rPr`) and, for color and normal text, `w:rPr`. */
+function runLook(run: TNode): RunLook {
+  const values: Record<string, string> = {};
+  for (const properties of run.children)
+    if (isElement(properties) && localName(properties.tagName) === 'rPr')
+      for (const property of properties.children)
+        if (isElement(property)) values[localName(property.tagName)] = getAttr(property, VAL_SUFFIX) ?? '1';
+  const color = values['color'];
+  return {
+    text: isOn(values['nor']),
+    style: values['sty'] ?? 'i',
+    script: values['scr'] ?? 'roman',
+    bold: isOn(values['b']),
+    italic: isOn(values['i']),
+    ...(color && /^[0-9a-f]{6}$/i.test(color) ? { color } : {}),
+  };
+}
+
+/** A function name for `exact`: LaTeX's own command, or an operator name. */
+function exactFunctionName(latex: string): string {
+  const name = /^(?:\\mathrm\{([A-Za-z]+)\}|\\([A-Za-z]+) ?|([A-Za-z]+))$/.exec(latex.trim());
+  const word = name?.[1] ?? name?.[2] ?? name?.[3];
+  if (word && LATEX_FUNCTIONS.has(word)) return `\\${word} `;
+  return name?.[1] || name?.[3] ? `\\operatorname{${word}}` : latex;
+}
+
+/** The justification of every column from `mPr>mcs>mc>mcPr`, as LaTeX column letters. */
+function columnSpec(properties: TNode): string {
+  let spec = '';
+  const visit = (node: TNode): void => {
+    for (const child of node.children) {
+      if (!isElement(child)) continue;
+      if (localName(child.tagName) !== 'mcPr') {
+        visit(child);
+        continue;
+      }
+      const count = Math.min(255, Math.max(1, Number(findDescendantAttr(child, 'count', VAL_SUFFIX)) || 1));
+      const side = findDescendantAttr(child, 'mcJc', VAL_SUFFIX);
+      spec += (side === 'left' ? 'l' : side === 'right' ? 'r' : 'c').repeat(count);
+    }
+  };
+  visit(properties);
+  return spec;
 }
 
 const SUB_TEMPLATE = '_{{{0}}}';

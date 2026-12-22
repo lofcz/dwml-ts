@@ -76,8 +76,23 @@ const [first, second] = extractOmmlLatex(documentXml);
 export interface OmmlToLatexOptions {
   /** Called once per element local-name the converter had to degrade. */
   onUnsupported?: (localName: string) => void;
+  /** Write what the formula shows. Off by default. */
+  exact?: boolean;
 }
 ```
+
+With `exact: true` the output is meant to be typeset or edited again, not only read:
+
+| In the formula | Default | `exact` |
+| --- | --- | --- |
+| Normal text (`m:nor`) | `cm` | `\text{cm}` |
+| Upright, bold, bold italic (`m:sty`) | `v` | `\mathrm{v}`, `\mathbf{v}`, `\boldsymbol{v}` |
+| Alphabets (`m:scr`, `ℝ`) | `ℝ` | `\mathbb{R}` |
+| Function names | `\sin(x)` | `\sin x`, `\operatorname{tg}x` |
+| Accent over several letters | `\vec{AB}` | `\overrightarrow{AB}` |
+| Decimal comma | `3,14` | `3{,}14` |
+| Spaces, colors | dropped | `\,`, `\quad`, `\textcolor{#C00000}{x}` |
+| Tight `rl` columns | `\begin{array}{rl}` | `\begin{aligned}` |
 
 ## Behavior guarantees
 
@@ -102,10 +117,12 @@ export interface OmmlToLatexOptions {
 - **Functions** — `m:func` / `m:fName` (`\sin`, `\cos`, `\log`, `\ln`, …)
 - **Accents** — `m:acc` (`\hat`, `\tilde`, `\vec`, … via `CHR`)
 - **Bars** — `m:bar` (`\overline` / `\underline`)
-- **Limits** — `m:limLow` (`\lim_{…}`), `m:limUpp` (`\overset`)
+- **Limits** — `m:limLow` (`\lim_{…}`, `\underset`, `\underbrace{…}_{…}`), `m:limUpp` (`\overset`)
 - **Matrix** — `m:m` / `m:mr` (`\begin{matrix}…\end{matrix}`)
 - **Equation array** — `m:eqArr` (`\begin{array}{c}…\end{array}`)
-- **Group char** — `m:groupChr` (`\overbrace`, `\underbrace`, …)
+- **Group char** — `m:groupChr` (`\overbrace`, `\underbrace`, `\xrightarrow[below]{above}`, …)
+- **Phantoms and strikes** — `m:phant` (`\phantom`, `\hphantom`, `\vphantom`, `\smash`),
+  `m:borderBox` (`\boxed`, `\cancel`, `\bcancel`, `\xcancel`)
 - **Box** — `m:box` (passthrough)
 
 ## Unicode → LaTeX mapping
